@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -56,44 +55,13 @@ func TestE2E_Store(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	// ListTraces — poll until the Collector's batch processor has flushed the
-	// span rows.
-	traces := pollTraces(ctx, t, store)
-	if len(traces) == 0 {
-		t.Fatalf("ListTraces returned no traces after %s: the emitted spans never reached ClickHouse", pollTimeout)
-	}
-	first := traces[0]
-	if first.TraceID == "" {
-		t.Fatalf("ListTraces returned a trace with an empty trace id: %+v", first)
-	}
-
-	// GetTrace — the same trace, fetched by id, must carry its spans.
-	trace, err := store.GetTrace(ctx, first.TraceID)
-	if err != nil {
-		if errors.Is(err, otelstore.ErrNotFound) {
-			t.Fatalf("GetTrace(%s): trace listed by ListTraces cannot be fetched by id", first.TraceID)
-		}
-		t.Fatalf("GetTrace(%s): %v", first.TraceID, err)
-	}
-	if trace.TraceID != first.TraceID {
-		t.Fatalf("GetTrace returned trace id %q, want %q", trace.TraceID, first.TraceID)
-	}
-	if len(trace.Spans) == 0 {
-		t.Fatalf("GetTrace(%s) returned no spans", first.TraceID)
-	}
-	if _, ok := trace.Root(); !ok {
-		t.Fatalf("GetTrace(%s) returned %d spans but no root span", first.TraceID, len(trace.Spans))
-	}
-
 	// Logs — otelhouse-emit stamped every emitted log record with
 	// OTELHOUSE_E2E_LOG_TRACE_ID, so every row for that trace id must come
 	// back carrying it.
 	//
-	// This one query does not go through Store.GetTrace: otelstore's Trace is
-	// span-anchored (GetTrace reports ErrNotFound when the trace has no spans)
-	// and the seeded log trace deliberately has no spans of its own. DB() is
-	// the library's documented escape hatch for exactly this — a caller-owned
-	// read-only query on the store's own connection.
+	// The query runs through DB(), a caller-owned read-only query on the
+	// store's own connection. Traces are no longer collected, so there are no
+	// span assertions.
 	logs := pollLogs(ctx, t, store, logsTraceID)
 	if len(logs) == 0 {
 		t.Fatalf("no log records for trace id %s after %s: the emitted logs never reached ClickHouse", logsTraceID, pollTimeout)
@@ -103,28 +71,6 @@ func TestE2E_Store(t *testing.T) {
 			t.Fatalf("log record carries trace id %q, want %q (body %q)", lr.TraceID, logsTraceID, lr.Body)
 		}
 	}
-}
-
-// pollTraces calls ListTraces until it returns at least one trace or
-// pollTimeout elapses.
-func pollTraces(ctx context.Context, t *testing.T, store *otelstore.ClickHouseStore) []otelstore.TraceSummary {
-	t.Helper()
-	deadline := time.Now().Add(pollTimeout)
-	for time.Now().Before(deadline) {
-		got, err := store.ListTraces(ctx, 10)
-		if err != nil {
-			t.Fatalf("ListTraces: %v", err)
-		}
-		if len(got) > 0 {
-			return got
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("context cancelled while polling ListTraces: %v", ctx.Err())
-		case <-time.After(time.Second):
-		}
-	}
-	return nil
 }
 
 // pollLogs reads the log rows for traceID until at least one shows up or
