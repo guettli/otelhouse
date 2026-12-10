@@ -22,8 +22,8 @@ otelhouse is two things built around the
 
 otelhouse is the **write path**. Reading is
 [otelhouseview](https://github.com/guettli/otelhouseview): the
-`otelhouseview/otelstore` library (a read-only, typed client over the stock
-`otel_traces` / `otel_logs` tables) plus the service and UI built on it. This
+`otelhouseview/otelstore` library (a read-only ClickHouse connection helper
+for the stock tables) plus the service and UI built on it. This
 repo ships no query API of its own — the e2e harness here reads back what it
 wrote through that same library.
 
@@ -305,9 +305,12 @@ they land in ClickHouse**, and does it without a line of write-path Go:
 
 Refreshing after a gitleaks release is mechanical: bump the version in
 `collector/gitleaks.toml`, rerun the generator, review the `redaction.yaml`
-diff, commit. The `ci/` harness proves it end to end — `redaction_test.go`
-sends a fake-but-rule-matching AWS key straight at the Collector and asserts the
-row in ClickHouse carries `REDACTED:aws-access-token` and never the literal.
+diff, commit. The `ci/` harness proves it end to end for logs —
+`redaction_test.go` sends a fake-but-rule-matching AWS key (in a log body and a
+log attribute) straight at the Collector and asserts the row in ClickHouse
+carries `REDACTED:aws-access-token` and never the literal. Traces are no longer
+collected, so the harness has no traces pipeline and span-attribute redaction
+is not exercised.
 
 ## Querying lives in otelhouseview
 
@@ -318,9 +321,10 @@ different — it gives you SQL, not OTel.
 
 That thin read layer is **not** in this repository. It lives in
 [otelhouseview](https://github.com/guettli/otelhouseview):
-`github.com/guettli/otelhouseview/otelstore` is a read-only, typed client over
-the stock `otel_traces` / `otel_logs` tables (`ListTraces`, `GetTrace`), and
-the viewer's service and UI are built on it. It is deliberately tenant-blind:
+`github.com/guettli/otelhouseview/otelstore` is a read-only ClickHouse
+connection helper (`OpenClickHouse`, `DB()`), and the viewer's service and UI
+are built on it. Its former trace reads (`ListTraces`, `GetTrace`) were removed
+when traces stopped being collected. It is deliberately tenant-blind:
 the isolation boundary is the ClickHouse identity in the DSN plus row policies,
 not a filter in Go. The e2e harness here is a consumer of that library like any
 other.
@@ -337,9 +341,8 @@ works against the `otel_*` tables and needs no setup beyond a DSN:
 - The [Grafana ClickHouse plugin](https://grafana.com/grafana/plugins/grafana-clickhouse-datasource/)
   — dashboards and ad-hoc exploration.
 
-Those tools answer "run an arbitrary SQL query"; they do not render a
-trace as a waterfall or stitch logs onto spans. That trace-shaped view
-is what otelhouseview adds on top.
+Those tools answer "run an arbitrary SQL query"; otelhouseview adds an
+embeddable, tenant-scoped SQL workbench on top.
 
 ## Read path at scale
 
@@ -467,11 +470,11 @@ The pipeline runs:
    `otel/opentelemetry-collector-contrib` (with
    [`ci/otel-collector-config.yaml`](ci/otel-collector-config.yaml))
    pointed at the same ClickHouse service, drives sample OTLP
-   traces/metrics/logs into it with the in-repo `otelhouse-emit`
+   metrics/logs into it with the in-repo `otelhouse-emit`
    binary, and runs the `TestE2E_Store` Go test (build tag `e2e`), which
    reads the rows back out of ClickHouse through
    `github.com/guettli/otelhouseview/otelstore` and asserts the ingested
-   traces and logs are there. This is the
+   logs are there. Traces are no longer collected and are not tested. This is the
    `Dagger → OTLP → Collector → ClickHouse` guarantee for the whole
    harness — one pipeline run validates the write path end-to-end, read
    back with the same library the viewer uses.

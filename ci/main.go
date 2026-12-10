@@ -272,7 +272,7 @@ const e2eLogsSpanID = "1234567890abcdef"
 
 // e2eScript is the busybox-sh script that runs inside the single Dagger
 // e2e container. It builds the in-repo emitter, runs the upstream collector
-// as a background process, emits traces/metrics/logs over OTLP, and finally
+// as a background process, emits metrics/logs over OTLP, and finally
 // runs the Go e2e test, which reads the resulting rows straight out of
 // ClickHouse through otelhouseview/otelstore.
 //
@@ -323,8 +323,7 @@ if ! grep -q "Everything is ready" /tmp/e2e/collector.log 2>/dev/null; then
 fi
 echo "[e2e-sh] collector is ready"
 
-echo "[e2e-sh] emitting OTLP traces, metrics and logs"
-/usr/local/bin/otelhouse-emit -signal traces  -endpoint 127.0.0.1:4317 -count 20
+echo "[e2e-sh] emitting OTLP metrics and logs"
 /usr/local/bin/otelhouse-emit -signal metrics -endpoint 127.0.0.1:4317 -count 20
 /usr/local/bin/otelhouse-emit -signal logs    -endpoint 127.0.0.1:4317 -count 20 \
   -trace-id "$OTELHOUSE_E2E_LOG_TRACE_ID" -span-id "$OTELHOUSE_E2E_LOG_SPAN_ID"

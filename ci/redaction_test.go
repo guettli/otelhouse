@@ -10,7 +10,7 @@
 // The redaction rules come from the gitleaks rule pack, expanded into a stock
 // `transform` processor by collector/gen-gitleaks-rules and committed as
 // collector/redaction.yaml; ci/main.go wires that file into the harness
-// Collector ahead of `batch` on the logs and traces pipelines.
+// Collector ahead of `batch` on the logs pipeline.
 //
 // Gated by the e2e build tag, like the rest of this file's siblings, so the
 // default `go test ./...` step (which has no running Collector) skips it.
@@ -25,15 +25,12 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/guettli/otelhouseview/otelstore"
 )
@@ -52,7 +49,7 @@ const redactedMarker = "REDACTED:aws-access-token"
 // the shared ClickHouse so the assertions query exactly what they emitted.
 const redactionServiceName = "otelhouse-redaction-e2e"
 
-// secretAttrKey is the span/log attribute the test hides the secret in.
+// secretAttrKey is the log attribute the test hides the secret in.
 const secretAttrKey = "secret.token"
 
 // logBodyWithSecret carries the secret with no secret-ish keyword ("key",
@@ -90,18 +87,18 @@ func TestE2E_Redaction(t *testing.T) {
 		redactionServiceName)
 	assertRedacted(t, "otel_logs.Body", body)
 
-	// Span attribute value: same guarantee for a value carried in an
+	// Log attribute value: same guarantee for a value carried in an
 	// attribute rather than a body. With no keyword around a bare literal the
 	// attribute redacts to exactly the marker.
 	// secretAttrKey is a compile-time constant the test owns, so it is safe to
 	// inline into the map subscript rather than bind it (a `?` placeholder
-	// inside SpanAttributes[...] is needlessly driver-specific).
-	attr := pollScalar(ctx, t, store, "span attribute",
-		`SELECT SpanAttributes['`+secretAttrKey+`'] FROM otel_traces WHERE ServiceName = ? ORDER BY Timestamp DESC LIMIT 1`,
+	// inside LogAttributes[...] is needlessly driver-specific).
+	attr := pollScalar(ctx, t, store, "log attribute",
+		`SELECT LogAttributes['`+secretAttrKey+`'] FROM otel_logs WHERE ServiceName = ? ORDER BY Timestamp DESC LIMIT 1`,
 		redactionServiceName)
-	assertRedacted(t, "otel_traces.SpanAttributes['"+secretAttrKey+"']", attr)
+	assertRedacted(t, "otel_logs.LogAttributes['"+secretAttrKey+"']", attr)
 	if attr != redactedMarker {
-		t.Fatalf("span attribute redacted to %q, want exactly %q", attr, redactedMarker)
+		t.Fatalf("log attribute redacted to %q, want exactly %q", attr, redactedMarker)
 	}
 }
 
@@ -117,9 +114,8 @@ func assertRedacted(t *testing.T, where, got string) {
 	}
 }
 
-// emitSecretTelemetry sends one log (secret in the body) and one span (secret
-// in an attribute) to the Collector, both tagged with redactionServiceName,
-// and flushes so the rows are on their way before the poll begins.
+// emitSecretTelemetry sends one log (secret in the body and in an attribute)
+// to the Collector, tagged with redactionServiceName, and flushes so the rows are on their way before the poll begins.
 func emitSecretTelemetry(ctx context.Context, endpoint string) error {
 	res, err := resource.New(ctx, resource.WithAttributes(semconv.ServiceName(redactionServiceName)))
 	if err != nil {
@@ -143,24 +139,7 @@ func emitSecretTelemetry(ctx context.Context, endpoint string) error {
 	rec.SetBody(otellog.StringValue(logBodyWithSecret))
 	rec.AddAttributes(otellog.String(secretAttrKey, secretLiteral))
 	lp.Logger("otelhouse-redaction-e2e").Emit(ctx, rec)
-	if err := lp.ForceFlush(ctx); err != nil {
-		return err
-	}
-
-	traceExp, err := otlptracegrpc.New(ctx,
-		otlptracegrpc.WithEndpoint(endpoint), otlptracegrpc.WithInsecure())
-	if err != nil {
-		return err
-	}
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(traceExp),
-		sdktrace.WithResource(res),
-	)
-	defer func() { _ = tp.Shutdown(ctx) }()
-	_, span := tp.Tracer("otelhouse-redaction-e2e").Start(ctx, "redaction-probe")
-	span.SetAttributes(attribute.String(secretAttrKey, secretLiteral))
-	span.End()
-	return tp.ForceFlush(ctx)
+	return lp.ForceFlush(ctx)
 }
 
 // pollScalar runs a single-column, single-row query until it returns a row or

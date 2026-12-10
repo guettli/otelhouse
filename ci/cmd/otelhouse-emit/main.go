@@ -4,7 +4,7 @@
 // OTel Go SDK and so builds in a few seconds, instead of the multi-minute
 // `go install` of opentelemetry-collector-contrib's telemetrygen.
 //
-// Usage: otelhouse-emit -signal {traces|metrics|logs} -endpoint host:port [-count N] [-trace-id hex] [-span-id hex]
+// Usage: otelhouse-emit -signal {metrics|logs} -endpoint host:port [-count N] [-trace-id hex] [-span-id hex]
 package main
 
 import (
@@ -15,17 +15,14 @@ import (
 	"os"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 	"go.opentelemetry.io/otel/trace"
@@ -35,7 +32,7 @@ const defaultServiceName = "otelhouse-emit"
 
 func main() {
 	var (
-		signal   = flag.String("signal", "", "one of: traces, metrics, logs")
+		signal   = flag.String("signal", "", "one of: metrics, logs")
 		endpoint = flag.String("endpoint", "", "OTLP/gRPC endpoint (host:port, no scheme)")
 		count    = flag.Int("count", 20, "number of records to emit")
 		traceID  = flag.String("trace-id", "", "32-hex TraceID stamped on every emitted log record (logs signal only)")
@@ -60,10 +57,6 @@ func main() {
 	}
 
 	switch *signal {
-	case "traces":
-		if err := emitTraces(ctx, *endpoint, *count, res); err != nil {
-			fail("emit traces: %v", err)
-		}
 	case "metrics":
 		if err := emitMetrics(ctx, *endpoint, *count, res); err != nil {
 			fail("emit metrics: %v", err)
@@ -73,40 +66,13 @@ func main() {
 			fail("emit logs: %v", err)
 		}
 	default:
-		fail("unknown -signal %q (want traces|metrics|logs)", *signal)
+		fail("unknown -signal %q (want metrics|logs)", *signal)
 	}
 }
 
 func fail(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "otelhouse-emit: "+format+"\n", args...)
 	os.Exit(1)
-}
-
-func emitTraces(ctx context.Context, endpoint string, count int, res *resource.Resource) error {
-	exp, err := otlptracegrpc.New(ctx,
-		otlptracegrpc.WithEndpoint(endpoint),
-		otlptracegrpc.WithInsecure(),
-	)
-	if err != nil {
-		return fmt.Errorf("trace exporter: %w", err)
-	}
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exp),
-		sdktrace.WithResource(res),
-	)
-	defer func() { _ = tp.Shutdown(ctx) }()
-
-	tracer := tp.Tracer("otelhouse-emit")
-	for i := 0; i < count; i++ {
-		// One root span per iteration with a single child, so ListTraces
-		// returns distinct traces and GetTrace has a real hierarchy.
-		ctx, parent := tracer.Start(ctx, fmt.Sprintf("parent-%d", i))
-		_, child := tracer.Start(ctx, fmt.Sprintf("child-%d", i))
-		child.SetAttributes(attribute.Int("iter", i))
-		child.End()
-		parent.End()
-	}
-	return tp.ForceFlush(ctx)
 }
 
 func emitMetrics(ctx context.Context, endpoint string, count int, res *resource.Resource) error {
