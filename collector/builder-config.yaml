@@ -11,6 +11,7 @@
 # The write path is:
 #
 #   otlp receiver → tenanttagger → tenantratelimit → memory_limiter → batch → clickhouseexporter
+#                                                                            ↘ forward connector → batch → otlphttpexporter (optional, e.g. Loki)
 #
 # Only tenantauth (extension), tenanttagger and tenantratelimit
 # (processors) are custom code from this repo. Everything else —
@@ -125,6 +126,20 @@ receivers:
 
 exporters:
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/exporter/clickhouseexporter v0.161.0
+  # Stock OTLP/HTTP exporter (core, not contrib). Lets the gateway dual-write
+  # logs to Loki's native OTLP endpoint (/otlp/v1/logs) next to ClickHouse,
+  # for the ClickHouse -> Loki side-by-side comparison in guettli/gitops.
+  # Compiled in first and wired up in a separate gitops change: a config that
+  # names an exporter the binary lacks crash-loops the gateway (gitops#237).
+  - gomod: go.opentelemetry.io/collector/exporter/otlphttpexporter v0.161.0
+
+connectors:
+  # Stock forward connector (core). Lets the optional second destination
+  # (otlphttp -> Loki) live in its own pipeline behind a `batch` processor, so
+  # its failures are logged and dropped there instead of fanning back to the
+  # OTLP client: with a plain two-exporter fan-out, a Loki outage would make
+  # producers retry and write duplicate rows into ClickHouse.
+  - gomod: go.opentelemetry.io/collector/connector/forwardconnector v0.161.0
 
 # Local replaces point ocb at this checkout's copies of the custom
 # components — until a v0.1.0 tag is published, the module proxy has no
